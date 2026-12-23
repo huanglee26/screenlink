@@ -23,9 +23,25 @@
 </main>
 <div id="stage">
   <video id="video" autoplay muted playsinline disableremoteplayback></video>
+  <div id="touch" hidden>
+    <button type="button" tabindex="-1" class="zl" data-i="6">ZL</button>
+    <button type="button" tabindex="-1" class="l" data-i="4">L</button>
+    <button type="button" tabindex="-1" class="minus" data-i="8">−</button>
+    <button type="button" tabindex="-1" class="plus" data-i="9">+</button>
+    <button type="button" tabindex="-1" class="r" data-i="5">R</button>
+    <button type="button" tabindex="-1" class="zr" data-i="7">ZR</button>
+    <div class="stick ls" data-axis="0"><i></i></div>
+    <div class="stick rs" data-axis="2"><i></i></div>
+    <div class="cluster dpad"><button type="button" tabindex="-1" class="n" data-i="12">▲</button><button type="button" tabindex="-1" class="s" data-i="13">▼</button><button type="button" tabindex="-1" class="w" data-i="14">◀</button><button type="button" tabindex="-1" class="e" data-i="15">▶</button></div>
+    <div class="cluster face"><button type="button" tabindex="-1" class="n" data-i="3">X</button><button type="button" tabindex="-1" class="s" data-i="0">B</button><button type="button" tabindex="-1" class="w" data-i="2">Y</button><button type="button" tabindex="-1" class="e" data-i="1">A</button></div>
+  </div>
+  <pre id="tester" hidden></pre>
   <p id="banner" role="status"></p>
   <div id="bar">
     <div id="stats"><span id="summary">Connecting…</span><small id="detail"></small></div>
+    <button id="play" type="button" hidden>Play</button>
+    <button id="touchToggle" type="button" hidden>Show buttons</button>
+    <button id="test" type="button">Test controller</button>
     <button id="sound" type="button">Sound on</button>
     <button id="full" type="button">Full screen</button>
     <button id="leave" type="button">Leave</button>

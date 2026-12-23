@@ -35,6 +35,10 @@ class Streamer(
     private var quality: Quality,
     private val signal: Signal,
     private val onStatus: (id: String, status: String) -> Unit,
+    private val playerOf: (id: String) -> Int,
+    private val onWantsToPlay: (id: String, wants: Boolean) -> Unit,
+    /** Called on a WebRTC thread, to keep button presses fast. */
+    private val onPad: (player: Int, report: ByteArray) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val egl = EglBase.create()
@@ -96,7 +100,11 @@ class Streamer(
 
     fun handle(id: String, m: JSONObject) { peers[id]?.handle(m) }
 
+    /** Tells a viewer which player they are now. */
+    fun playerChanged(id: String) { peers[id]?.sendPlayer() }
+
     fun setQuality(q: Quality) {
+        if (q == quality) return
         quality = q
         screen.setQuality(q)
         peers.values.forEach { it.applyQuality() }
@@ -124,6 +132,11 @@ class Streamer(
         private val early = ArrayList<IceCandidate>()
         private val pc: PeerConnection
         private val video: RtpTransceiver
+        // Old button states are useless, so lost ones are never sent again.
+        private val pad: DataChannel
+        private val control: DataChannel
+        @Volatile private var player = 0
+        private var lastSeq = -1
 
         init {
             val config = PeerConnection.RTCConfiguration(iceServers).apply {
@@ -144,6 +157,29 @@ class Streamer(
                 val sender = pc.addTransceiver(track, sendOnly("sound")).sender
                 sender.parameters = sender.parameters.apply { encodings.forEach { it.maxBitrateBps = 128_000 } }
             }
+            pad = pc.createDataChannel("pad", DataChannel.Init().apply { ordered = false; maxRetransmits = 0 })
+            pad.registerObserver(object : ChannelObserver() {
+                override fun onMessage(b: DataChannel.Buffer) {
+                    val n = player
+                    val seq = PadReport.sequence(b.data)
+                    if (n == 0 || !b.binary || seq == null || (lastSeq >= 0 && !PadReport.isNewer(seq, lastSeq))) return
+                    lastSeq = seq
+                    onPad(n, PadReport.fromPacket(b.data))
+                }
+            })
+            control = pc.createDataChannel("control", DataChannel.Init())
+            control.registerObserver(object : ChannelObserver() {
+                override fun onStateChange() = post { sendPlayer() }
+                override fun onMessage(b: DataChannel.Buffer) {
+                    if (b.data.remaining() > 200) return
+                    val raw = ByteArray(b.data.remaining())
+                    b.data.get(raw)
+                    when (String(raw)) {
+                        "play" -> post { onWantsToPlay(id, true) }
+                        "stop" -> post { onWantsToPlay(id, false) }
+                    }
+                }
+            })
             applyQuality()
             main.postDelayed(::tick, 2000)
         }
@@ -158,6 +194,12 @@ class Streamer(
             }
             // Start near the target instead of opening with a blurry picture.
             pc.setBitrate(150_000, quality.maxBitrate / 2, quality.maxBitrate + 200_000)
+        }
+
+        fun sendPlayer() {
+            player = playerOf(id)
+            if (closed || control.state() != DataChannel.State.OPEN) return
+            control.send(DataChannel.Buffer(java.nio.ByteBuffer.wrap("player $player".toByteArray()), false))
         }
 
         fun offer(restart: Boolean) {
@@ -235,6 +277,10 @@ class Streamer(
         fun close() {
             if (closed) return
             closed = true
+            for (c in listOf(pad, control)) {
+                c.unregisterObserver()
+                c.dispose()
+            }
             pc.dispose()
         }
 
@@ -265,6 +311,12 @@ class Streamer(
         override fun onRemoveStream(s: MediaStream) {}
         override fun onDataChannel(c: DataChannel) {}
         override fun onRenegotiationNeeded() {}
+    }
+
+    private open class ChannelObserver : DataChannel.Observer {
+        override fun onBufferedAmountChange(previous: Long) {}
+        override fun onStateChange() {}
+        override fun onMessage(b: DataChannel.Buffer) {}
     }
 
     private open class Sdp : SdpObserver {

@@ -27,7 +27,10 @@ The APK is attached to each **Build Android app** run.
 
 `cd server && npm ci && npm test` (needs Chrome)
 
-## Planned: remote controllers
+## Remote controllers
 
-Viewers send their gamepad over a WebRTC data channel, and the phone presents each one as a separate
-virtual controller to any game (UHID/uinput through Shizuku, no root).
+A viewer taps **Play**, and once the phone's owner taps **Let play**, their controller (or the on-screen one)
+goes straight to the phone over a WebRTC data channel. The phone presents each player as a separate virtual
+gamepad (UHID through [Shizuku](https://shizuku.rikka.app), no root), as Player 2, 3 or 4.
+
+`.github/pad-test.sh` checks on an emulator that Android really accepts them.

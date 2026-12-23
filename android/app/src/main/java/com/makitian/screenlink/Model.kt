@@ -9,7 +9,7 @@ enum class Quality(val label: String, val hint: String, val longEdge: Int, val f
     SAVER("Saver", "Mobile data: 540p at 30 fps, under 0.7 GB per hour per viewer", 960, 30, 1_400_000),
 }
 
-data class Viewer(val id: String, val name: String, val approved: Boolean, val status: String)
+data class Viewer(val id: String, val name: String, val approved: Boolean, val status: String, val player: Int = 0, val asking: Boolean = false)
 
 data class UiState(
     val running: Boolean = false,
@@ -17,6 +17,7 @@ data class UiState(
     val code: String = "",
     val online: Boolean = false,
     val sound: Boolean = false,
+    val savingData: Boolean = false,
     val viewers: List<Viewer> = emptyList(),
     val error: String = "",
 )
@@ -34,6 +35,13 @@ class Settings(context: Context) {
     var quality: Quality
         get() = Quality.entries.getOrElse(prefs.getInt("quality", 0)) { Quality.SMOOTH }
         set(v) = prefs.edit().putInt("quality", v.ordinal).apply()
+
+    var saveMobileData: Boolean
+        get() = prefs.getBoolean("saveMobileData", true)
+        set(v) = prefs.edit().putBoolean("saveMobileData", v).apply()
+
+    /** The quality to really use: mobile uploads are often too slow for the bigger ones. */
+    fun qualityFor(mobile: Boolean) = if (mobile && saveMobileData) Quality.SAVER else quality
 
     companion object {
         // Always https, so the host key is never sent unencrypted.

@@ -1,7 +1,7 @@
 name: Build Android app
 on:
   push:
-    paths: ["android/**", ".github/workflows/android.yml"]
+    paths: ["android/**", ".github/workflows/android.yml", ".github/pad-test.sh"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,7 +18,7 @@ jobs:
       # Same test signature every time, so a new APK installs over the old one.
       - uses: actions/cache@v4
         with: { path: ~/.android/debug.keystore, key: debug-signing-v1 }
-      - run: gradle assembleDebug --stacktrace
+      - run: gradle testDebugUnitTest assembleDebug --stacktrace
         working-directory: android
         env:
           SERVER_URL: ${{ vars.SERVER_URL }}
@@ -26,3 +26,22 @@ jobs:
         with:
           name: ScreenLink-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+  gamepad:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: ScreenLink-apk, path: apk }
+      - name: Turn on fast emulation
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: ReactiveCircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          disable-animations: true
+          script: ./.github/pad-test.sh

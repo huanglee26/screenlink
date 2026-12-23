@@ -13,6 +13,9 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -29,8 +32,19 @@ class ShareService : Service() {
     private val notices by lazy { getSystemService(NotificationManager::class.java) }
     private var projection: MediaProjection? = null
     private var signal: Signal? = null
+    private var watchingNetwork = false
     private var streamer: Streamer? = null
     private val leaving = HashMap<String, Runnable>()
+    private val players = HashMap<String, Int>()
+    private val lazyPads = lazy { Pads(this, ::padsLost) }
+    private val pads by lazyPads
+    private var mobile = false
+    private val network = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(n: Network, c: NetworkCapabilities) {
+            val now = isMobile(c)
+            main.post { if (watchingNetwork && now != mobile) { mobile = now; applyQuality() } }
+        }
+    }
     // Wi-Fi power saving holds packets back in bursts, which shows up as delay.
     @Suppress("DEPRECATION")
     private val wifi by lazy {
@@ -46,7 +60,9 @@ class ShareService : Service() {
             START -> if (projection == null) start(intent)
             APPROVE -> if (id != null) approve(id)
             DENY -> if (id != null) deny(id)
-            QUALITY -> streamer?.setQuality(Settings(this).quality)
+            PLAY -> if (id != null) play(id)
+            UNPLAY -> if (id != null) unplay(id)
+            QUALITY -> applyQuality()
             STOP -> finish("")
         }
         if (projection == null) stopSelf()
@@ -74,7 +90,18 @@ class ShareService : Service() {
             Share.state.value = UiState(running = true, sound = sound)
             val link = Signal(settings.server, settings.key, ::onMessage, { on -> Share.state.update { it.copy(online = on) } }, ::finish)
             signal = link
-            streamer = Streamer(this, mp, sound, settings.quality, link) { viewer, status -> edit(viewer) { it.copy(status = status) } }
+            val connectivity = getSystemService(ConnectivityManager::class.java)
+            mobile = connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.let(::isMobile) ?: false
+            streamer = Streamer(
+                this, mp, sound, settings.qualityFor(mobile), link,
+                onStatus = { viewer, status -> edit(viewer) { it.copy(status = status) } },
+                playerOf = { players[it] ?: 0 },
+                onWantsToPlay = ::wantsToPlay,
+                onPad = { player, report -> pads.report(player, report) },
+            )
+            applyQuality()
+            connectivity.registerDefaultNetworkCallback(network)
+            watchingNetwork = true
             link.connect()
             wifi.acquire()
         } catch (e: Exception) {
@@ -96,7 +123,7 @@ class ShareService : Service() {
                 leaving.remove(id)?.let(main::removeCallbacks)
                 val approved = m.getBoolean("approved")
                 val known = Share.state.value.viewers.firstOrNull { it.id == id }
-                val viewer = Viewer(id, m.getString("name"), approved, if (approved) known?.status ?: "Connecting…" else "Wants to watch")
+                val viewer = Viewer(id, m.getString("name"), approved, if (approved) known?.status ?: "Connecting…" else "Wants to watch", players[id] ?: 0)
                 Share.state.update { s -> s.copy(viewers = s.viewers.filter { it.id != id } + viewer) }
                 if (approved) streamer?.add(id, m.optBoolean("fresh", true)) else notices.notify(id, 2, requestNotice(viewer))
             }
@@ -109,6 +136,56 @@ class ShareService : Service() {
                 main.postDelayed(later, 60_000)
             }
         }
+    }
+
+    private fun isMobile(c: NetworkCapabilities) =
+        c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) && !c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+
+    private fun applyQuality() {
+        val settings = Settings(this)
+        val q = settings.qualityFor(mobile)
+        streamer?.setQuality(q)
+        Share.state.update { it.copy(savingData = q != settings.quality) }
+    }
+
+    private fun wantsToPlay(id: String, wants: Boolean) {
+        val viewer = Share.state.value.viewers.firstOrNull { it.id == id && it.approved } ?: return
+        if (!wants) return unplay(id)
+        if (viewer.player > 0 || viewer.asking) return
+        edit(id) { it.copy(asking = true) }
+        notices.notify(id, 3, playNotice(viewer))
+    }
+
+    private fun play(id: String) {
+        notices.cancel(id, 3)
+        if (players[id] != null || Share.state.value.viewers.none { it.id == id && it.approved }) return
+        val slot = (2..4).firstOrNull { it !in players.values } ?: return
+        players[id] = slot
+        Share.state.update { it.copy(error = "") }
+        pads.open(slot) { problem ->
+            if (problem != null) {
+                players.remove(id)
+                Share.state.update { it.copy(error = "Couldn't create a controller. $problem") }
+            } else if (players[id] == slot) showPlayer(id, slot)
+            else pads.close(slot)
+        }
+    }
+
+    private fun unplay(id: String) {
+        notices.cancel(id, 3)
+        players.remove(id)?.let { pads.close(it) }
+        showPlayer(id, 0)
+    }
+
+    private fun showPlayer(id: String, player: Int) {
+        edit(id) { it.copy(player = player, asking = false) }
+        streamer?.playerChanged(id)
+    }
+
+    private fun padsLost() {
+        if (players.isEmpty()) return
+        players.keys.toList().forEach { unplay(it) }
+        Share.state.update { it.copy(error = "Shizuku stopped, so the controllers were removed. Start it again to keep playing.") }
     }
 
     private fun approve(id: String) {
@@ -126,6 +203,8 @@ class ShareService : Service() {
     private fun drop(id: String) {
         leaving.remove(id)?.let(main::removeCallbacks)
         notices.cancel(id, 2)
+        notices.cancel(id, 3)
+        players.remove(id)?.let { pads.close(it) }
         streamer?.remove(id)
         Share.state.update { s -> s.copy(viewers = s.viewers.filter { it.id != id }) }
     }
@@ -138,7 +217,11 @@ class ShareService : Service() {
         projection = null
         if (wifi.isHeld) wifi.release()
         main.removeCallbacksAndMessages(null)
-        Share.state.value.viewers.forEach { notices.cancel(it.id, 2) }
+        Share.state.value.viewers.forEach { notices.cancel(it.id, 2); notices.cancel(it.id, 3) }
+        if (watchingNetwork) getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network)
+        watchingNetwork = false
+        players.clear()
+        if (lazyPads.isInitialized()) pads.shutdown()
         signal?.close()
         signal = null
         streamer?.close()
@@ -174,6 +257,16 @@ class ShareService : Service() {
         .addAction(0, "Deny", action(DENY, v.id))
         .build()
 
+    // Opens the app instead of offering a button, because Shizuku may need to ask first.
+    private fun playNotice(v: Viewer): Notification = NotificationCompat.Builder(this, REQUESTS)
+        .setSmallIcon(R.drawable.ic_stat)
+        .setContentTitle("${v.name} wants to play")
+        .setContentText("Tap to open ScreenLink and give them a controller.")
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .setAutoCancel(true)
+        .setContentIntent(openApp())
+        .build()
+
     private fun openApp() = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
 
     private fun action(name: String, id: String) = PendingIntent.getService(
@@ -186,6 +279,8 @@ class ShareService : Service() {
         const val APPROVE = "approve"
         const val DENY = "deny"
         const val QUALITY = "quality"
+        const val PLAY = "play"
+        const val UNPLAY = "unplay"
         const val ID = "id"
         const val RESULT = "result"
         const val DATA = "data"

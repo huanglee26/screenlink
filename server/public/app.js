@@ -1,3 +1,5 @@
+import * as pad from "./pad.js";
+
 const $ = (id) => document.getElementById(id);
 const video = $("video"), stage = $("stage");
 const clean = (s) => s.toUpperCase().replace(/[^2-9A-HJKMNP-Z]/g, "");
@@ -108,6 +110,7 @@ function newPeer(e) {
   const media = new MediaStream();
   video.srcObject = media;
   mine.onicecandidate = (ev) => { if (ev.candidate) send({ t: "ice", epoch: e, candidate: ev.candidate.toJSON() }); };
+  mine.ondatachannel = (ev) => { if (mine === pc) pad.attach(ev.channel); };
   mine.ontrack = ({ track, receiver }) => {
     media.addTrack(track);
     // Show each frame as soon as it arrives instead of building up a buffer.
@@ -129,6 +132,7 @@ function stop(text, forget) {
   pc?.close();
   pc = null;
   epoch = null;
+  pad.reset();
   const old = ws;
   ws = null;
   old?.close();
@@ -191,6 +195,13 @@ async function readStats() {
 }
 setInterval(() => readStats().catch(() => {}), 1000);
 setInterval(() => { if (ws?.readyState === 1) ws.send("ping"); }, 25000);
+
+let hintTimer = 0;
+pad.setup((text) => {
+  clearTimeout(hintTimer);
+  note(text);
+  hintTimer = setTimeout(() => { if ($("banner").textContent === text) note(""); }, 5000);
+});
 
 let idleTimer = 0;
 function poke() {

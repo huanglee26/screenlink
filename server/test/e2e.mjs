@@ -53,6 +53,12 @@ try {
     window.offer = async (id, epoch) => {
       peers[id]?.pc.close();
       const pc = new RTCPeerConnection(); peers[id] = { pc, epoch, q: [] };
+      const padCh = pc.createDataChannel("pad", { ordered: false, maxRetransmits: 0 }); padCh.binaryType = "arraybuffer";
+      const ctl = pc.createDataChannel("control");
+      window.box = { id, padCh, ctl, words: [], packets: [] };
+      const box = window.box;
+      padCh.onmessage = (e) => { const v = new DataView(e.data); box.packets.push({ size: e.data.byteLength, seq: v.getUint16(1, true), buttons: v.getUint32(3, true), axes: [7, 9, 11, 13].map((o) => v.getInt16(o, true)), lt: v.getUint8(15) }); };
+      ctl.onmessage = (e) => box.words.push(e.data);
       stream.getTracks().forEach((t) => pc.addTransceiver(t, { direction: "sendonly", streams: [new MediaStream([t])] }));
       const v = pc.getTransceivers().find((t) => t.sender.track.kind === "video");
       const caps = RTCRtpSender.getCapabilities("video").codecs;
@@ -106,6 +112,39 @@ try {
   assert.ok(delay < 150, "delay was " + delay); pass("delay stays low");
   await a.mouse.move(100, 200); await sleep(300); await shot(a, "3-playing");
   assert.equal(await a.evaluate(() => document.querySelector("video").srcObject.getAudioTracks().length), 1); pass("sound track arrives");
+
+  // Controllers
+  const latest = () => hostPage.evaluate(() => window.box.packets.at(-1));
+  await a.evaluate(() => { window.fake = { connected: true, id: "Test Pad (Vendor: 1)", mapping: "standard", timestamp: 1, axes: [0.04, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) }; });
+  const hold = (i, on) => a.evaluate(([i, on]) => { window.fake.buttons[i] = { pressed: on, value: on ? 1 : 0 }; }, [i, on]);
+  await a.mouse.move(100, 300); await a.click("#play"); await until("asked to play", () => hostPage.evaluate(() => window.box.words.includes("play")));
+  assert.equal(await latest(), undefined); pass("no buttons are sent before the phone says yes");
+  await hostPage.evaluate(() => window.box.ctl.send("player 2"));
+  await until("told", async () => /You're Player 2/.test(await a.textContent("#banner"))); pass("viewer becomes Player 2");
+  assert.equal(await a.isVisible("#touch"), true);
+  await a.setViewportSize({ width: 844, height: 390 });
+  const at = async (sel) => { const r = await a.locator(sel).boundingBox(); return [r.x + r.width / 2, r.y + r.height / 2]; };
+  await a.mouse.move(...(await at("#touch .face .e"))); await a.mouse.down(); await until("touch A", async () => (await latest())?.buttons === 2);
+  await sleep(4500); await shot(a, "5-touch");
+  await a.mouse.up(); await until("touch A up", async () => (await latest()).buttons === 0); pass("on-screen button presses and releases");
+  const [sx, sy] = await at("#touch .ls"); await a.mouse.move(sx, sy); await a.mouse.down(); await a.mouse.move(sx + 200, sy);
+  await until("touch stick", async () => (await latest()).axes[0] === 32767); await a.mouse.up(); await until("stick back", async () => (await latest()).axes[0] === 0); pass("on-screen stick moves and centres");
+  await a.evaluate(() => { navigator.getGamepads = () => [window.fake]; dispatchEvent(new Event("gamepadconnected")); });
+  assert.equal(await a.isVisible("#touch"), false); await sleep(200);
+  assert.equal((await latest()).axes[0], 0); pass("small stick drift is ignored, touch buttons step aside");
+  await hold(1, true); await hold(6, true); await a.evaluate(() => { window.fake.axes = [-1, 0.5, 0, 0]; });
+  await until("pad packet", async () => { const p = await latest(); return p.size === 17 && p.buttons === (2 | 64) && p.lt === 255 && p.axes[0] < -29000 && p.axes[1] > 13000; }); pass("real controller reaches the phone");
+  const speed = await a.evaluate(async () => { window.fake.buttons[0] = { pressed: true, value: 1 }; return performance.timeOrigin + performance.now(); });
+  await until("fast press", async () => (await latest()).buttons & 1, 200); void speed; pass("a press arrives in under 0.2 s, test overhead included");
+  const c0 = await hostPage.evaluate(() => window.box.packets.length); await sleep(1000);
+  const rate = (await hostPage.evaluate(() => window.box.packets.length)) - c0; assert.ok(rate >= 7 && rate <= 14, "rate " + rate); pass("held buttons are repeated about 10 times a second");
+  await a.click("#test", { force: true }); await until("tester", async () => /Pressed: B A ZL/.test(await a.textContent("#tester"))); await a.mouse.move(400, 200); await sleep(300); await shot(a, "6-tester"); await a.click("#test"); pass("controller tester shows what is pressed");
+  await a.evaluate(() => { Object.defineProperty(document, "hidden", { value: true, configurable: true }); });
+  await until("released", async () => { const p = await latest(); return p.buttons === 0 && p.axes.every((x) => x === 0); }); pass("leaving the page lets go of everything");
+  await a.evaluate(() => { delete document.hidden; });
+  await a.mouse.move(410, 200); await a.click("#play"); await until("stop word", () => hostPage.evaluate(() => window.box.words.at(-1) === "stop"));
+  await hostPage.evaluate(() => window.box.ctl.send("player 0")); await until("watching", async () => (await a.textContent("#play")) === "Play"); pass("player can stop playing");
+  await a.setViewportSize({ width: 390, height: 844 }); await sleep(5200);
 
   const n = phone.seen.length;
   await a.reload(); await plays(a);

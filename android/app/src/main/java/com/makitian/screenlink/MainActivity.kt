@@ -2,10 +2,12 @@ package com.makitian.screenlink
 
 import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -27,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -43,6 +46,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.update
+import rikka.shizuku.Shizuku
 
 class MainActivity : ComponentActivity() {
     private val settings by lazy { Settings(this) }
@@ -61,6 +65,36 @@ class MainActivity : ComponentActivity() {
         askScreen.launch(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
     }
 
+    private var playAfterPermission: String? = null
+    private val shizukuAnswer = Shizuku.OnRequestPermissionResultListener { _, _ ->
+        val id = playAfterPermission
+        playAfterPermission = null
+        if (id != null) {
+            if (Pads.allowed()) tell(ShareService.PLAY, id) else say("Controllers need the Shizuku permission.")
+        }
+    }
+
+    private fun say(problem: String) { Share.state.update { it.copy(error = problem) } }
+
+    private fun letPlay(id: String) {
+        if (!Pads.running()) {
+            say("Controllers need Shizuku. Open it, start it, then come back and tap Let play again.")
+            val open = packageManager.getLaunchIntentForPackage(SHIZUKU)
+                ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$SHIZUKU"))
+            try { startActivity(open) } catch (_: ActivityNotFoundException) {}
+        } else if (Pads.allowed()) {
+            tell(ShareService.PLAY, id)
+        } else {
+            playAfterPermission = id
+            try { Shizuku.requestPermission(1) } catch (e: Exception) { say("Shizuku refused: ${e.message}") }
+        }
+    }
+
+    override fun onDestroy() {
+        Shizuku.removeRequestPermissionResultListener(shizukuAnswer)
+        super.onDestroy()
+    }
+
     private fun startSharing() {
         Share.state.update { it.copy(error = "") }
         askPermissions.launch(
@@ -76,6 +110,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        Shizuku.addRequestPermissionResultListener(shizukuAnswer)
         setContent {
             MaterialTheme(
                 darkColorScheme(
@@ -92,7 +127,7 @@ class MainActivity : ComponentActivity() {
                         Text("ScreenLink", style = MaterialTheme.typography.headlineMedium)
                         if (s.error.isNotEmpty()) Text(s.error, color = MaterialTheme.colorScheme.error)
                         if (s.running) Sharing(s) else Ready()
-                        QualityPicker(s.running)
+                        QualityPicker(s)
                     }
                 }
             }
@@ -152,13 +187,16 @@ class MainActivity : ComponentActivity() {
         if (s.viewers.isEmpty()) Text("Nobody is watching yet.")
         s.viewers.forEach { v ->
             Card(Modifier.fillMaxWidth()) {
-                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Text(v.name, style = MaterialTheme.typography.titleMedium)
-                        Text(v.status, style = MaterialTheme.typography.bodySmall)
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(v.name + if (v.player > 0) " · Player ${v.player}" else "", style = MaterialTheme.typography.titleMedium)
+                    Text(v.status, style = MaterialTheme.typography.bodySmall)
+                    if (v.asking) Text("Wants to play. A controller can also move around your phone's menus, so only let people you trust.")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!v.approved) Button({ tell(ShareService.APPROVE, v.id) }) { Text("Allow") }
+                        else if (v.player > 0) OutlinedButton({ tell(ShareService.UNPLAY, v.id) }) { Text("Take controller") }
+                        else Button({ letPlay(v.id) }) { Text("Let play") }
+                        OutlinedButton({ tell(ShareService.DENY, v.id) }) { Text(if (v.approved) "Remove" else "Deny") }
                     }
-                    if (!v.approved) Button({ tell(ShareService.APPROVE, v.id) }) { Text("Allow") }
-                    OutlinedButton({ tell(ShareService.DENY, v.id) }) { Text(if (v.approved) "Remove" else "Deny") }
                 }
             }
         }
@@ -166,7 +204,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun QualityPicker(running: Boolean) {
+    private fun QualityPicker(s: UiState) {
         var picked by remember { mutableStateOf(settings.quality) }
         Column {
             Text("Quality", style = MaterialTheme.typography.titleMedium)
@@ -175,11 +213,22 @@ class MainActivity : ComponentActivity() {
                     FilterChip(picked == q, {
                         picked = q
                         settings.quality = q
-                        if (running) tell(ShareService.QUALITY)
+                        if (s.running) tell(ShareService.QUALITY)
                     }, { Text(q.label) })
                 }
             }
-            Text(picked.hint, style = MaterialTheme.typography.bodySmall)
+            Text(if (s.savingData) "You're on mobile data, so Saver is being used for now." else picked.hint, style = MaterialTheme.typography.bodySmall)
+            var saver by remember { mutableStateOf(settings.saveMobileData) }
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Use Saver on mobile data", Modifier.weight(1f))
+                Switch(saver, {
+                    saver = it
+                    settings.saveMobileData = it
+                    if (s.running) tell(ShareService.QUALITY)
+                })
+            }
         }
     }
+
+    private companion object { const val SHIZUKU = "moe.shizuku.privileged.api" }
 }
