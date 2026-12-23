@@ -54,8 +54,9 @@ class Streamer(
     init {
         PeerConnectionFactory.initialize(
             PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
-                // Tells viewers to draw each frame on arrival instead of smoothing playback with a buffer.
-                .setFieldTrials("WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:0/")
+                // Viewers may buffer just enough to hide Wi-Fi hiccups, but never more than this.
+                // Zero makes every hiccup a visible stutter.
+                .setFieldTrials("WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:80/")
                 .createInitializationOptions(),
         )
         audioDevice = JavaAudioDeviceModule.builder(context.applicationContext)
@@ -128,6 +129,8 @@ class Streamer(
             val config = PeerConnection.RTCConfiguration(iceServers).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                 bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+                // Encoding happens in hardware, so WebRTC's guess that the processor is busy only hurts the picture.
+                enableCpuOveruseDetection = false
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
             }
             pc = checkNotNull(factory.createPeerConnection(config, this)) { "Could not start a connection" }
@@ -226,7 +229,7 @@ class Streamer(
             lastDelay = delay; lastPackets = packets; lastEncode = encode; lastFrames = frames
             val limit = (out?.get("qualityLimitationReason") as? String)?.takeIf { it != "none" }
             return "${if (relayed) "Relay" else "Direct"} · ping ${rtt.toInt()} ms · ${num("framesPerSecond").toInt()} fps\n" +
-                "encode ${encoding.toInt()} ms · queue ${queued.toInt()} ms" + (limit?.let { " · limited by $it" } ?: "")
+                "screen ${screen.framesPerSecond()} fps · encode ${encoding.toInt()} ms · queue ${queued.toInt()} ms" + (limit?.let { " · limited by $it" } ?: "")
         }
 
         fun close() {

@@ -141,6 +141,15 @@ async function wake() {
   try { lock = await navigator.wakeLock?.request("screen"); } catch {}
 }
 
+// The longest wait between two pictures each second is what a stutter looks like.
+let shownAt = 0, worstGap = 0;
+function watchFrames(now) {
+  if (shownAt) worstGap = Math.max(worstGap, now - shownAt);
+  shownAt = now;
+  video.requestVideoFrameCallback(watchFrames);
+}
+video.requestVideoFrameCallback?.(watchFrames);
+
 async function readStats() {
   if (!pc || document.body.dataset.state !== "play") return;
   const mine = pc, all = new Map();
@@ -174,8 +183,9 @@ async function readStats() {
   const codec = all.get(v.codecId)?.mimeType?.split("/")[1];
   $("detail").textContent = [
     `network ${Math.round(rtt / 2)}`, `buffer ${Math.round(buffer)}`, `decode ${Math.round(decode)} ms`,
-    `lost ${now.lost - was.lost}/s`, `freezes ${now.frozen}`, codec, v.decoderImplementation,
+    `lost ${now.lost - was.lost}/s`, `longest gap ${Math.round(worstGap)} ms`, `freezes ${now.frozen - was.frozen}/s`, codec, v.decoderImplementation,
   ].filter(Boolean).join(" · ");
+  worstGap = 0;
 }
 setInterval(() => readStats().catch(() => {}), 1000);
 setInterval(() => { if (ws?.readyState === 1) ws.send("ping"); }, 25000);

@@ -33,6 +33,11 @@ class ScreenSource(
     @Volatile private var interval = 1_000_000_000L / quality.fps
     private var due = 0L
     @Volatile private var lastSent = 0L
+    private var lastStamp = 0L
+    private var lastScreenStamp = 0L
+    private val screenFrames = java.util.concurrent.atomic.AtomicInteger()
+    private var countedAt = System.nanoTime()
+    private var counted = 0
 
     // A still screen produces no frames, which would leave a new viewer looking at black.
     private val repeat = object : Runnable {
@@ -48,11 +53,17 @@ class ScreenSource(
         observer.onCapturerStarted(true)
         helper.startListening { frame ->
             val now = System.nanoTime()
+            val fresh = frame.timestampNs != lastScreenStamp
+            if (fresh) screenFrames.incrementAndGet()
+            lastScreenStamp = frame.timestampNs
             if (now >= due - 2_000_000L) {
                 due = max(due + interval, now)
                 lastSent = now
-                // Repeated frames keep their old time stamp and would be thrown away, so stamp them here.
-                observer.onFrameCaptured(VideoFrame(frame.buffer, frame.rotation, now))
+                // The screen's own time stamp gives the smoothest playback. Repeated frames keep
+                // their old one and would be thrown away, so those get the current time.
+                val usable = frame.timestampNs > lastStamp && now - frame.timestampNs in 0..100_000_000L
+                lastStamp = if (usable) frame.timestampNs else max(now, lastStamp + 1000)
+                observer.onFrameCaptured(VideoFrame(frame.buffer, frame.rotation, lastStamp))
             }
         }
         surface = Surface(helper.surfaceTexture)
@@ -61,6 +72,16 @@ class ScreenSource(
         )
         displays.registerDisplayListener(this, null)
         helper.handler.post(repeat)
+    }
+
+    /** How often the phone itself is drawing. Updated at most once a second, shared by all viewers. */
+    fun framesPerSecond(): Int {
+        val now = System.nanoTime()
+        if (now - countedAt > 1_000_000_000L) {
+            counted = (screenFrames.getAndSet(0) * 1_000_000_000L / (now - countedAt)).toInt()
+            countedAt = now
+        }
+        return counted
     }
 
     fun setQuality(q: Quality) {

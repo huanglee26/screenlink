@@ -40,7 +40,7 @@ class Phone {
 
 try {
   await until("server start", () => fetch(BASE).then((r) => r.ok, () => false), 60000);
-  browser = await chromium.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", args: ["--no-sandbox", "--no-proxy-server", "--disable-features=WebRtcHideLocalIpsWithMdns", "--force-fieldtrials=WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:0/"] });
+  browser = await chromium.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", args: ["--no-sandbox", "--no-proxy-server", "--disable-features=WebRtcHideLocalIpsWithMdns", "--force-fieldtrials=WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:80/"] });
   const hostPage = await browser.newPage();
   await hostPage.goto(BASE + "/style.css");
   await hostPage.evaluate(() => {
