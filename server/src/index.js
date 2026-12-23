@@ -190,7 +190,14 @@ export class Room extends DurableObject {
 
   async iceServers() {
     const stun = [{ urls: ["stun:stun.cloudflare.com:3478"] }];
-    const { TURN_KEY_ID: id, TURN_KEY_API_TOKEN: token } = this.env;
+    const { TURN_KEY_ID: id, TURN_KEY_API_TOKEN: token, TURN_HOST, TURN_USERNAME, TURN_PASSWORD } = this.env;
+    // Any ordinary TURN provider with a fixed login, such as ExpressTURN.
+    if (TURN_HOST && TURN_USERNAME && TURN_PASSWORD) {
+      const host = TURN_HOST.trim().replace(/^turns?:/i, "").replace(/\?.*$/, "");
+      const at = host.includes(":") ? host : host + ":3478";
+      const urls = [`turn:${at}?transport=udp`, `turn:${at}?transport=tcp`];
+      return [...stun, { urls, username: TURN_USERNAME.trim(), credential: TURN_PASSWORD.trim() }];
+    }
     if (!id || !token) return stun;
     try {
       const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${id}/credentials/generate-ice-servers`, {

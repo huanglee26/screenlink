@@ -17,6 +17,9 @@ jobs:
       HOST_KEY: ${{ secrets.HOST_KEY }}
       TURN_KEY_ID: ${{ secrets.TURN_KEY_ID }}
       TURN_KEY_API_TOKEN: ${{ secrets.TURN_KEY_API_TOKEN }}
+      TURN_HOST: ${{ secrets.TURN_HOST }}
+      TURN_USERNAME: ${{ secrets.TURN_USERNAME }}
+      TURN_PASSWORD: ${{ secrets.TURN_PASSWORD }}
     defaults: { run: { working-directory: server } }
     steps:
       - uses: actions/checkout@v4
@@ -33,6 +36,6 @@ jobs:
           fi
           if [ ${#HOST_KEY} -lt 12 ]; then echo "::error::HOST_KEY needs at least 12 characters."; exit 1; fi
           npx wrangler deploy | tee deploy.log
-          jq -n '{HOST_KEY: env.HOST_KEY, TURN_KEY_ID: env.TURN_KEY_ID, TURN_KEY_API_TOKEN: env.TURN_KEY_API_TOKEN} | with_entries(select(.value != ""))' | npx wrangler secret bulk
+          jq -n '{HOST_KEY: env.HOST_KEY, TURN_KEY_ID: env.TURN_KEY_ID, TURN_KEY_API_TOKEN: env.TURN_KEY_API_TOKEN, TURN_HOST: env.TURN_HOST, TURN_USERNAME: env.TURN_USERNAME, TURN_PASSWORD: env.TURN_PASSWORD} | with_entries(select(.value != ""))' | npx wrangler secret bulk
           echo "Server address: $(grep -oE 'https://[^ ]+workers\.dev' deploy.log | head -1)" >> "$GITHUB_STEP_SUMMARY"
-          [ -n "$TURN_KEY_ID" ] || echo "Relay is off: TURN_KEY_ID and TURN_KEY_API_TOKEN are not set, so some networks won't connect." >> "$GITHUB_STEP_SUMMARY"
+          [ -n "$TURN_KEY_ID$TURN_HOST" ] || echo "Relay is off: no TURN secrets are set, so some networks won't connect." >> "$GITHUB_STEP_SUMMARY"

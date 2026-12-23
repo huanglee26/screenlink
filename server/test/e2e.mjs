@@ -6,7 +6,7 @@ import { chromium } from "playwright-core";
 
 const PORT = 8799, BASE = `http://127.0.0.1:${PORT}`, KEY = "test-host-key-123";
 const env = { ...process.env, NO_PROXY: "*", WRANGLER_SEND_METRICS: "false", CI: "1" };
-const dev = spawn("npx", ["wrangler", "dev", "--port", PORT, "--ip", "127.0.0.1", "--var", `HOST_KEY:${KEY}`], { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+const dev = spawn("npx", ["wrangler", "dev", "--port", PORT, "--ip", "127.0.0.1", "--var", `HOST_KEY:${KEY}`, "--var", "TURN_HOST:turn:relay.invalid:3478", "--var", "TURN_USERNAME:user", "--var", "TURN_PASSWORD:pass"], { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
 let log = "";
 dev.stdout.on("data", (d) => (log += d));
 dev.stderr.on("data", (d) => (log += d));
@@ -74,6 +74,7 @@ try {
   assert.equal(await phone.connect(), true);
   await phone.find("room");
   assert.match(phone.code, /^[2-9A-HJKMNP-Z]{8}$/); pass("phone gets a code");
+  assert.deepEqual(phone.ice[1], { urls: ["turn:relay.invalid:3478?transport=udp", "turn:relay.invalid:3478?transport=tcp"], username: "user", credential: "pass" }); pass("phone gets the relay login");
 
   const errors = [];
   const open = async (code, size = { width: 390, height: 844 }) => {
