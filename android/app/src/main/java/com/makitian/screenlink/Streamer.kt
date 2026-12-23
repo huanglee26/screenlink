@@ -53,7 +53,10 @@ class Streamer(
 
     init {
         PeerConnectionFactory.initialize(
-            PeerConnectionFactory.InitializationOptions.builder(context.applicationContext).createInitializationOptions(),
+            PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+                // Tells viewers to draw each frame on arrival instead of smoothing playback with a buffer.
+                .setFieldTrials("WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:0/")
+                .createInitializationOptions(),
         )
         audioDevice = JavaAudioDeviceModule.builder(context.applicationContext)
             .setAudioSource(MediaRecorder.AudioSource.MIC)
@@ -128,13 +131,14 @@ class Streamer(
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
             }
             pc = checkNotNull(factory.createPeerConnection(config, this)) { "Could not start a connection" }
-            val sendOnly = RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY, listOf("screen"))
-            video = pc.addTransceiver(videoTrack, sendOnly)
+            // Separate stream names: browsers hold video back to match late sound when both share one.
+            fun sendOnly(stream: String) = RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY, listOf(stream))
+            video = pc.addTransceiver(videoTrack, sendOnly("screen"))
             // H.264 is what the phone encodes and Apple devices decode in hardware.
             val codecs = factory.getRtpSenderCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO).codecs
             video.setCodecPreferences(codecs.sortedBy { if (it.name.equals("H264", true)) 0 else 1 })
             audioTrack?.let { track ->
-                val sender = pc.addTransceiver(track, sendOnly).sender
+                val sender = pc.addTransceiver(track, sendOnly("sound")).sender
                 sender.parameters = sender.parameters.apply { encodings.forEach { it.maxBitrateBps = 128_000 } }
             }
             applyQuality()
@@ -194,6 +198,10 @@ class Streamer(
         }
 
         private var badTicks = 0
+        private var lastDelay = 0.0
+        private var lastPackets = 0.0
+        private var lastEncode = 0.0
+        private var lastFrames = 0.0
         private fun tick() {
             if (closed) return
             main.postDelayed(::tick, 2000)
@@ -209,7 +217,16 @@ class Streamer(
             val rtt = ((pair?.members?.get("currentRoundTripTime") as? Number)?.toDouble() ?: 0.0) * 1000
             val relayed = listOf("localCandidateId", "remoteCandidateId")
                 .any { all[pair?.members?.get(it)]?.members?.get("candidateType") == "relay" }
-            return "${if (relayed) "Relay" else "Direct"} · ping ${rtt.toInt()} ms"
+            val out = all.values.firstOrNull { it.type == "outbound-rtp" && it.members["kind"] == "video" }?.members
+            fun num(key: String) = (out?.get(key) as? Number)?.toDouble() ?: 0.0
+            val delay = num("totalPacketSendDelay"); val packets = num("packetsSent")
+            val encode = num("totalEncodeTime"); val frames = num("framesEncoded")
+            val queued = if (packets > lastPackets) (delay - lastDelay) / (packets - lastPackets) * 1000 else 0.0
+            val encoding = if (frames > lastFrames) (encode - lastEncode) / (frames - lastFrames) * 1000 else 0.0
+            lastDelay = delay; lastPackets = packets; lastEncode = encode; lastFrames = frames
+            val limit = (out?.get("qualityLimitationReason") as? String)?.takeIf { it != "none" }
+            return "${if (relayed) "Relay" else "Direct"} · ping ${rtt.toInt()} ms · ${num("framesPerSecond").toInt()} fps\n" +
+                "encode ${encoding.toInt()} ms · queue ${queued.toInt()} ms" + (limit?.let { " · limited by $it" } ?: "")
         }
 
         fun close() {

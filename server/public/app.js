@@ -153,22 +153,28 @@ async function readStats() {
   if (!v) return;
   const now = {
     at: v.timestamp, bytes: v.bytesReceived || 0, frames: v.framesDecoded || 0, decode: v.totalDecodeTime || 0,
-    wait: v.jitterBufferDelay || 0, out: v.jitterBufferEmittedCount || 0,
+    wait: v.jitterBufferDelay || 0, out: v.jitterBufferEmittedCount || 0, lost: v.packetsLost || 0, frozen: v.freezeCount || 0,
   };
   const was = before;
   before = now;
   if (!was || now.at <= was.at) return;
   const per = (a, b, n) => (n > 0 ? ((a - b) / n) * 1000 : 0);
   const rtt = (pair?.currentRoundTripTime || 0) * 1000;
-  const delay = rtt / 2 + per(now.wait, was.wait, now.out - was.out) + per(now.decode, was.decode, now.frames - was.frames);
+  const buffer = per(now.wait, was.wait, now.out - was.out), decode = per(now.decode, was.decode, now.frames - was.frames);
+  const delay = rtt / 2 + buffer + decode;
   const secs = (now.at - was.at) / 1000;
   const relayed = [pair?.localCandidateId, pair?.remoteCandidateId].some((id) => all.get(id)?.candidateType === "relay");
-  $("stats").textContent = [
+  $("summary").textContent = [
     `Delay ~${Math.round(delay)} ms`,
     relayed ? "Relay" : "Direct",
     `${Math.round((now.frames - was.frames) / secs)} fps`,
     video.videoHeight ? `${video.videoWidth}×${video.videoHeight}` : "",
     `${(((now.bytes - was.bytes) * 8) / secs / 1e6).toFixed(1)} Mbps`,
+  ].filter(Boolean).join(" · ");
+  const codec = all.get(v.codecId)?.mimeType?.split("/")[1];
+  $("detail").textContent = [
+    `network ${Math.round(rtt / 2)}`, `buffer ${Math.round(buffer)}`, `decode ${Math.round(decode)} ms`,
+    `lost ${now.lost - was.lost}/s`, `freezes ${now.frozen}`, codec, v.decoderImplementation,
   ].filter(Boolean).join(" · ");
 }
 setInterval(() => readStats().catch(() => {}), 1000);

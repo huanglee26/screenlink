@@ -13,6 +13,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -30,6 +31,12 @@ class ShareService : Service() {
     private var signal: Signal? = null
     private var streamer: Streamer? = null
     private val leaving = HashMap<String, Runnable>()
+    // Wi-Fi power saving holds packets back in bursts, which shows up as delay.
+    @Suppress("DEPRECATION")
+    private val wifi by lazy {
+        val mode = if (Build.VERSION.SDK_INT >= 34) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        getSystemService(WifiManager::class.java).createWifiLock(mode, "ScreenLink").apply { setReferenceCounted(false) }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -69,6 +76,7 @@ class ShareService : Service() {
             signal = link
             streamer = Streamer(this, mp, sound, settings.quality, link) { viewer, status -> edit(viewer) { it.copy(status = status) } }
             link.connect()
+            wifi.acquire()
         } catch (e: Exception) {
             android.util.Log.e("ScreenLink", "Could not start", e)
             finish("Could not start sharing: ${e.message}")
@@ -128,6 +136,7 @@ class ShareService : Service() {
     private fun finish(error: String) {
         val mp = projection
         projection = null
+        if (wifi.isHeld) wifi.release()
         main.removeCallbacksAndMessages(null)
         Share.state.value.viewers.forEach { notices.cancel(it.id, 2) }
         signal?.close()

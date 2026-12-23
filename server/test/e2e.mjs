@@ -40,7 +40,7 @@ class Phone {
 
 try {
   await until("server start", () => fetch(BASE).then((r) => r.ok, () => false), 60000);
-  browser = await chromium.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", args: ["--no-sandbox", "--no-proxy-server", "--disable-features=WebRtcHideLocalIpsWithMdns"] });
+  browser = await chromium.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", args: ["--no-sandbox", "--no-proxy-server", "--disable-features=WebRtcHideLocalIpsWithMdns", "--force-fieldtrials=WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:0/"] });
   const hostPage = await browser.newPage();
   await hostPage.goto(BASE + "/style.css");
   await hostPage.evaluate(() => {
@@ -53,7 +53,7 @@ try {
     window.offer = async (id, epoch) => {
       peers[id]?.pc.close();
       const pc = new RTCPeerConnection(); peers[id] = { pc, epoch, q: [] };
-      stream.getTracks().forEach((t) => pc.addTransceiver(t, { direction: "sendonly", streams: [stream] }));
+      stream.getTracks().forEach((t) => pc.addTransceiver(t, { direction: "sendonly", streams: [new MediaStream([t])] }));
       const v = pc.getTransceivers().find((t) => t.sender.track.kind === "video");
       const caps = RTCRtpSender.getCapabilities("video").codecs;
       const h = caps.filter((c) => c.mimeType === "video/H264"); window.h264 = h.length > 0;
@@ -100,7 +100,9 @@ try {
 
   phone.send({ t: "approve", id: join.id }); await plays(a); pass("approved viewer sees live video");
   await until("stats", async () => /Delay ~\d+ ms.*fps/.test(await a.textContent("#stats"))); await sleep(2500);
-  console.log("    " + (await a.textContent("#stats")) + (await hostPage.evaluate(() => window.h264) ? "  (H.264 offered)" : "  (no H.264 in this browser)"));
+  console.log("    " + (await a.innerText("#stats")).replace("\n", " | ") + (await hostPage.evaluate(() => window.h264) ? "  (H.264 offered)" : "  (no H.264 in this browser)"));
+  const delay = Number((await a.textContent("#summary")).match(/~(\d+)/)[1]);
+  assert.ok(delay < 150, "delay was " + delay); pass("delay stays low");
   await a.mouse.move(100, 200); await sleep(300); await shot(a, "3-playing");
   assert.equal(await a.evaluate(() => document.querySelector("video").srcObject.getAudioTracks().length), 1); pass("sound track arrives");
 
