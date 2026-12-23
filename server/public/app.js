@@ -5,6 +5,8 @@ const clean = (s) => s.toUpperCase().replace(/[^2-9A-HJKMNP-Z]/g, "");
 let code = "", ws = null, pc = null, epoch = null, iceServers = [];
 let finished = true, retries = 0, retryTimer = 0, early = [], queue = Promise.resolve();
 let lock = null, before = null;
+// Opening the page with ?relay=1 uses only the backup relay, to check that it works.
+const relayOnly = new URLSearchParams(location.search).get("relay") === "1";
 
 const store = {
   get: () => { try { return sessionStorage.getItem("resume:" + code) || ""; } catch { return ""; } },
@@ -102,7 +104,7 @@ function newPeer(e) {
   epoch = e;
   early = [];
   before = null;
-  const mine = pc = new RTCPeerConnection({ iceServers, bundlePolicy: "max-bundle" });
+  const mine = pc = new RTCPeerConnection({ iceServers, bundlePolicy: "max-bundle", iceTransportPolicy: relayOnly ? "relay" : "all" });
   const media = new MediaStream();
   video.srcObject = media;
   mine.onicecandidate = (ev) => { if (ev.candidate) send({ t: "ice", epoch: e, candidate: ev.candidate.toJSON() }); };

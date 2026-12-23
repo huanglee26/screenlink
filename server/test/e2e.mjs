@@ -118,6 +118,13 @@ try {
   assert.ok((await a.evaluate(() => document.querySelector("video").currentTime)) > t1);
   await phone.connect(phone.code); await until("banner clears", async () => (await a.textContent("#banner")) === ""); pass("video survives a server dropout");
 
+  const r = phone.seen.length;
+  const forced = await open("", undefined); await forced.goto(`${BASE}/?relay=1#${phone.code}`); await says(forced, /Waiting/);
+  const jr = await until("relay join", () => phone.seen.slice(r).find((x) => x.t === "join" && !x.approved));
+  phone.send({ t: "approve", id: jr.id }); await says(forced, /Starting the video/); await sleep(3000);
+  assert.equal(await forced.evaluate(() => document.body.dataset.state), "wait"); pass("relay test link never falls back to direct");
+  phone.send({ t: "deny", id: jr.id }); await says(forced, /disconnected you/);
+
   const m = phone.seen.length;
   const b = await open(phone.code); await says(b, /Waiting/);
   const jb = await until("second join", () => phone.seen.slice(m).find((x) => x.t === "join" && !x.approved));
