@@ -1,0 +1,38 @@
+name: Deploy server
+on:
+  push:
+    branches: [main]
+    paths: ["server/**", ".github/workflows/server.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: deploy-server
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      HOST_KEY: ${{ secrets.HOST_KEY }}
+      TURN_KEY_ID: ${{ secrets.TURN_KEY_ID }}
+      TURN_KEY_API_TOKEN: ${{ secrets.TURN_KEY_API_TOKEN }}
+    defaults: { run: { working-directory: server } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm test
+        env: { CLOUDFLARE_API_TOKEN: "", CLOUDFLARE_ACCOUNT_ID: "" }
+      - name: Deploy
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$HOST_KEY" ]; then
+            echo "::notice::Tests passed. Not deployed: add CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and HOST_KEY in repository secrets first."
+            exit 0
+          fi
+          if [ ${#HOST_KEY} -lt 12 ]; then echo "::error::HOST_KEY needs at least 12 characters."; exit 1; fi
+          npx wrangler deploy | tee deploy.log
+          jq -n '{HOST_KEY: env.HOST_KEY, TURN_KEY_ID: env.TURN_KEY_ID, TURN_KEY_API_TOKEN: env.TURN_KEY_API_TOKEN} | with_entries(select(.value != ""))' | npx wrangler secret bulk
+          echo "Server address: $(grep -oE 'https://[^ ]+workers\.dev' deploy.log | head -1)" >> "$GITHUB_STEP_SUMMARY"
+          [ -n "$TURN_KEY_ID" ] || echo "Relay is off: TURN_KEY_ID and TURN_KEY_API_TOKEN are not set, so some networks won't connect." >> "$GITHUB_STEP_SUMMARY"

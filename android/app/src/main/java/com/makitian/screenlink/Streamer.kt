@@ -1,0 +1,264 @@
+package com.makitian.screenlink
+
+import android.content.Context
+import android.media.MediaRecorder
+import android.media.projection.MediaProjection
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONArray
+import org.json.JSONObject
+import org.webrtc.AudioSource
+import org.webrtc.AudioTrack
+import org.webrtc.DataChannel
+import org.webrtc.DefaultVideoDecoderFactory
+import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.EglBase
+import org.webrtc.IceCandidate
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.MediaStreamTrack
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.RTCStatsReport
+import org.webrtc.RtpParameters
+import org.webrtc.RtpTransceiver
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import org.webrtc.SurfaceTextureHelper
+import org.webrtc.audio.JavaAudioDeviceModule
+
+/** Captures once and sends to every approved viewer. Call from the main thread only. */
+class Streamer(
+    context: Context,
+    projection: MediaProjection,
+    withSound: Boolean,
+    private var quality: Quality,
+    private val signal: Signal,
+    private val onStatus: (id: String, status: String) -> Unit,
+) {
+    private val main = Handler(Looper.getMainLooper())
+    private val egl = EglBase.create()
+    private val sound = if (withSound) PhoneSound(projection) else null
+    private val audioDevice: JavaAudioDeviceModule
+    private val factory: PeerConnectionFactory
+    private val helper = SurfaceTextureHelper.create("ScreenCapture", egl.eglBaseContext)
+    private val audioSource: AudioSource?
+    private val audioTrack: AudioTrack?
+    private val videoSource: org.webrtc.VideoSource
+    private val videoTrack: org.webrtc.VideoTrack
+    val screen: ScreenSource
+    private val peers = HashMap<String, Peer>()
+    private var nextEpoch = 1
+    var iceServers: List<PeerConnection.IceServer> = emptyList()
+
+    init {
+        PeerConnectionFactory.initialize(
+            PeerConnectionFactory.InitializationOptions.builder(context.applicationContext).createInitializationOptions(),
+        )
+        audioDevice = JavaAudioDeviceModule.builder(context.applicationContext)
+            .setAudioSource(MediaRecorder.AudioSource.MIC)
+            .setUseStereoInput(true)
+            .setUseHardwareAcousticEchoCanceler(false)
+            .setUseHardwareNoiseSuppressor(false)
+            .apply { sound?.let { setAudioBufferCallback(it) } }
+            .createAudioDeviceModule()
+        factory = PeerConnectionFactory.builder()
+            .setAudioDeviceModule(audioDevice)
+            .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, false, true))
+            .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
+            .createPeerConnectionFactory()
+        videoSource = factory.createVideoSource(false)
+        videoTrack = factory.createVideoTrack("screen", videoSource)
+        // Voice clean-up would damage music and game sound.
+        audioSource = sound?.let {
+            factory.createAudioSource(MediaConstraints().apply {
+                for (k in listOf("googEchoCancellation", "googAutoGainControl", "googNoiseSuppression", "googHighpassFilter"))
+                    mandatory.add(MediaConstraints.KeyValuePair(k, "false"))
+            })
+        }
+        audioTrack = audioSource?.let { factory.createAudioTrack("sound", it) }
+        screen = ScreenSource(context, projection, helper, videoSource.capturerObserver, quality).apply { start() }
+    }
+
+    /** [fresh] means the viewer has no running connection, for example after a page reload. */
+    fun add(id: String, fresh: Boolean) {
+        val old = peers[id]
+        if (old != null && !fresh) return old.restartIfNeeded()
+        old?.close()
+        peers[id] = Peer(id, nextEpoch++).apply { offer(false) }
+    }
+
+    fun remove(id: String) { peers.remove(id)?.close() }
+
+    fun handle(id: String, m: JSONObject) { peers[id]?.handle(m) }
+
+    fun setQuality(q: Quality) {
+        quality = q
+        screen.setQuality(q)
+        peers.values.forEach { it.applyQuality() }
+    }
+
+    fun close() {
+        main.removeCallbacksAndMessages(null)
+        peers.values.toList().forEach { it.close() }
+        peers.clear()
+        screen.stop()
+        videoTrack.dispose()
+        videoSource.dispose()
+        audioTrack?.dispose()
+        audioSource?.dispose()
+        helper.dispose()
+        factory.dispose()
+        audioDevice.release()
+        sound?.stop()
+        egl.release()
+    }
+
+    private inner class Peer(val id: String, val epoch: Int) : PeerConnection.Observer {
+        private var closed = false
+        private var hasAnswer = false
+        private val early = ArrayList<IceCandidate>()
+        private val pc: PeerConnection
+        private val video: RtpTransceiver
+
+        init {
+            val config = PeerConnection.RTCConfiguration(iceServers).apply {
+                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+                bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+                continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            }
+            pc = checkNotNull(factory.createPeerConnection(config, this)) { "Could not start a connection" }
+            val sendOnly = RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY, listOf("screen"))
+            video = pc.addTransceiver(videoTrack, sendOnly)
+            // H.264 is what the phone encodes and Apple devices decode in hardware.
+            val codecs = factory.getRtpSenderCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO).codecs
+            video.setCodecPreferences(codecs.sortedBy { if (it.name.equals("H264", true)) 0 else 1 })
+            audioTrack?.let { track ->
+                val sender = pc.addTransceiver(track, sendOnly).sender
+                sender.parameters = sender.parameters.apply { encodings.forEach { it.maxBitrateBps = 128_000 } }
+            }
+            applyQuality()
+            main.postDelayed(::tick, 2000)
+        }
+
+        fun applyQuality() {
+            if (closed) return
+            video.sender.parameters = video.sender.parameters.apply {
+                degradationPreference =
+                    if (quality == Quality.SHARP) RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+                    else RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+                encodings.forEach { it.maxBitrateBps = quality.maxBitrate; it.maxFramerate = quality.fps }
+            }
+            // Start near the target instead of opening with a blurry picture.
+            pc.setBitrate(150_000, quality.maxBitrate / 2, quality.maxBitrate + 200_000)
+        }
+
+        fun offer(restart: Boolean) {
+            if (closed || pc.signalingState() != PeerConnection.SignalingState.STABLE) return
+            val constraints = MediaConstraints()
+            if (restart) constraints.mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+            pc.createOffer(object : Sdp() {
+                override fun onCreateSuccess(sdp: SessionDescription) = post {
+                    pc.setLocalDescription(Sdp(), sdp)
+                    signal.send("offer", id) { put("epoch", epoch); put("sdp", sdp.description) }
+                }
+            }, constraints)
+        }
+
+        fun handle(m: JSONObject) {
+            if (closed || m.optInt("epoch") != epoch) return
+            when (m.getString("t")) {
+                "answer" -> pc.setRemoteDescription(object : Sdp() {
+                    override fun onSetSuccess() = post {
+                        hasAnswer = true
+                        early.forEach { pc.addIceCandidate(it) }
+                        early.clear()
+                    }
+                }, SessionDescription(SessionDescription.Type.ANSWER, m.getString("sdp")))
+                "ice" -> m.optJSONObject("candidate")?.let { c ->
+                    val candidate = IceCandidate(c.optString("sdpMid"), c.optInt("sdpMLineIndex"), c.optString("candidate"))
+                    if (hasAnswer) pc.addIceCandidate(candidate) else early.add(candidate)
+                }
+            }
+        }
+
+        fun restartIfNeeded() {
+            if (pc.connectionState() != PeerConnection.PeerConnectionState.CONNECTED) recover()
+        }
+
+        private fun recover() {
+            if (closed) return
+            if (pc.signalingState() == PeerConnection.SignalingState.STABLE) offer(true)
+            // The last offer got lost while a side was offline, so begin again.
+            else add(id, true)
+        }
+
+        private var badTicks = 0
+        private fun tick() {
+            if (closed) return
+            main.postDelayed(::tick, 2000)
+            if (pc.connectionState() == PeerConnection.PeerConnectionState.CONNECTED) {
+                badTicks = 0
+                pc.getStats { report -> describe(report).let { post { onStatus(id, it) } } }
+            } else if (++badTicks % 5 == 0) recover()
+        }
+
+        private fun describe(report: RTCStatsReport): String {
+            val all = report.statsMap
+            val pair = all.values.firstOrNull { it.type == "transport" }?.members?.get("selectedCandidatePairId")?.let { all[it] }
+            val rtt = ((pair?.members?.get("currentRoundTripTime") as? Number)?.toDouble() ?: 0.0) * 1000
+            val relayed = listOf("localCandidateId", "remoteCandidateId")
+                .any { all[pair?.members?.get(it)]?.members?.get("candidateType") == "relay" }
+            return "${if (relayed) "Relay" else "Direct"} · ping ${rtt.toInt()} ms"
+        }
+
+        fun close() {
+            if (closed) return
+            closed = true
+            pc.dispose()
+        }
+
+        private fun post(block: () -> Unit) { main.post { if (!closed) block() } }
+
+        override fun onIceCandidate(c: IceCandidate) = post {
+            signal.send("ice", id) {
+                put("epoch", epoch)
+                put("candidate", JSONObject().put("sdpMid", c.sdpMid).put("sdpMLineIndex", c.sdpMLineIndex).put("candidate", c.sdp))
+            }
+        }
+
+        override fun onConnectionChange(s: PeerConnection.PeerConnectionState) = post {
+            when (s) {
+                PeerConnection.PeerConnectionState.CONNECTED -> onStatus(id, "Watching")
+                PeerConnection.PeerConnectionState.DISCONNECTED -> onStatus(id, "Reconnecting…")
+                PeerConnection.PeerConnectionState.FAILED -> { onStatus(id, "Reconnecting…"); recover() }
+                else -> {}
+            }
+        }
+
+        override fun onSignalingChange(s: PeerConnection.SignalingState) {}
+        override fun onIceConnectionChange(s: PeerConnection.IceConnectionState) {}
+        override fun onIceConnectionReceivingChange(b: Boolean) {}
+        override fun onIceGatheringChange(s: PeerConnection.IceGatheringState) {}
+        override fun onIceCandidatesRemoved(c: Array<out IceCandidate>) {}
+        override fun onAddStream(s: MediaStream) {}
+        override fun onRemoveStream(s: MediaStream) {}
+        override fun onDataChannel(c: DataChannel) {}
+        override fun onRenegotiationNeeded() {}
+    }
+
+    private open class Sdp : SdpObserver {
+        override fun onCreateSuccess(sdp: SessionDescription) {}
+        override fun onSetSuccess() {}
+        override fun onCreateFailure(e: String?) { android.util.Log.e("ScreenLink", "Offer failed: $e") }
+        override fun onSetFailure(e: String?) { android.util.Log.e("ScreenLink", "Description failed: $e") }
+    }
+
+    companion object {
+        fun parseIce(list: JSONArray): List<PeerConnection.IceServer> = (0 until list.length()).map { i ->
+            val s = list.getJSONObject(i)
+            val urls = s.getJSONArray("urls").let { u -> (0 until u.length()).map(u::getString) }
+            PeerConnection.IceServer.builder(urls).setUsername(s.optString("username")).setPassword(s.optString("credential")).createIceServer()
+        }
+    }
+}
