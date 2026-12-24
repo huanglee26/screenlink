@@ -23,8 +23,10 @@ for i in $(seq 40); do
   sleep 3
   now=$(code)
   if [ -n "$now" ] && [ "$now" -gt "$before" ]; then echo "PASSED: updated from $before to $now"; exit 0; fi
-  tap "Update" || true
+  tap "Update" && continue
+  # Not offered yet: scroll down and ask, which also shows any error.
+  [ $((i % 4)) = 0 ] && adb shell input swipe 200 500 200 100 && sleep 1 && tap "Check for updates"
 done
 grep -oE 'text="[^"]+"' ui.xml | head -30
-adb logcat -d | grep -E "AndroidRuntime|PackageInstaller|$P" | tail -30
+adb logcat -d | grep -E "FATAL|ScreenLink|PackageInstaller" | tail -30
 echo "FAILED: still $(code)"; exit 1

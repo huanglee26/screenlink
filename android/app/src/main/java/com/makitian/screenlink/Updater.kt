@@ -13,10 +13,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-data class Update(val version: Int, val url: String, val size: Long, val notes: String)
+data class Update(val version: Int, val size: Long, val sha256: String, val notes: String)
 data class UpdateState(val found: Update? = null, val busy: Boolean = false, val message: String = "")
 
 /**
@@ -25,7 +26,8 @@ data class UpdateState(val found: Update? = null, val busy: Boolean = false, val
  */
 object Updater {
     val state = MutableStateFlow(UpdateState())
-    private const val LATEST = "https://api.github.com/repos/huanglee26/screenlink/releases/latest"
+    // A plain file rather than GitHub's API, which limits requests per address. Phones on mobile data share addresses.
+    private const val RELEASES = "https://github.com/huanglee26/screenlink/releases"
     private const val FILE = "ScreenLink.apk"
     private val http by lazy { OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build() }
     @Volatile private var checkedAt = 0L
@@ -37,28 +39,26 @@ object Updater {
         state.update { it.copy(busy = true, message = if (asked) "Checking…" else "") }
         thread {
             val result = try {
-                val request = Request.Builder().url(LATEST).header("Accept", "application/vnd.github+json").build()
+                val request = Request.Builder().url("$RELEASES/latest/download/version.json").build()
                 http.newCall(request).execute().use { r ->
                     if (!r.isSuccessful) throw IOException("GitHub answered ${r.code}")
                     parse(JSONObject(r.body!!.string()))
                 }
             } catch (e: Exception) {
+                android.util.Log.w("ScreenLink", "Update check failed", e)
+                checkedAt = 0
                 state.value = UpdateState(message = if (asked) "Couldn't check for updates: ${e.message}" else "")
                 return@thread
             }
             state.value = UpdateState(
-                found = result?.takeIf { it.version > BuildConfig.VERSION_CODE },
-                message = if (asked && (result == null || result.version <= BuildConfig.VERSION_CODE)) "You have the latest version." else "",
+                found = result.takeIf { it.version > BuildConfig.VERSION_CODE },
+                message = if (asked && result.version <= BuildConfig.VERSION_CODE) "You have the latest version." else "",
             )
         }
     }
 
-    private fun parse(release: JSONObject): Update? {
-        val version = release.getString("tag_name").removePrefix("v").toIntOrNull() ?: return null
-        val files = release.getJSONArray("assets")
-        val apk = (0 until files.length()).map(files::getJSONObject).firstOrNull { it.getString("name") == FILE } ?: return null
-        return Update(version, apk.getString("browser_download_url"), apk.getLong("size"), release.optString("body").take(300))
-    }
+    private fun parse(j: JSONObject) =
+        Update(j.getInt("version"), j.getLong("size"), j.getString("sha256"), j.optString("notes").take(300))
 
     fun install(context: Context) {
         val app = context.applicationContext
@@ -76,17 +76,19 @@ object Updater {
                 if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
                 id = installer.createSession(params)
                 installer.openSession(id).use { session ->
-                    http.newCall(Request.Builder().url(update.url).build()).execute().use { r ->
+                    http.newCall(Request.Builder().url("$RELEASES/download/v${update.version}/$FILE").build()).execute().use { r ->
                         if (!r.isSuccessful) throw IOException("GitHub answered ${r.code}")
                         session.openWrite(FILE, 0, update.size).use { out ->
                             val buffer = ByteArray(65536)
                             var done = 0L
                             var shown = -1L
+                            val hash = MessageDigest.getInstance("SHA-256")
                             r.body!!.byteStream().use { input ->
                                 while (true) {
                                     val n = input.read(buffer)
                                     if (n < 0) break
                                     out.write(buffer, 0, n)
+                                    hash.update(buffer, 0, n)
                                     done += n
                                     val percent = done * 100 / update.size
                                     if (percent != shown) {
@@ -96,6 +98,7 @@ object Updater {
                                 }
                             }
                             if (done != update.size) throw IOException("the download was cut short")
+                            if (hash.digest().joinToString("") { "%02x".format(it) } != update.sha256) throw IOException("the download was damaged")
                             session.fsync(out)
                         }
                     }

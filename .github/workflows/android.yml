@@ -81,4 +81,6 @@ jobs:
         with: { name: ScreenLink-apk, path: apk }
       - run: |
           mv apk/app-debug.apk ScreenLink.apk
-          gh release create "v$GITHUB_RUN_NUMBER" ScreenLink.apk --target "$GITHUB_SHA" --latest --title "ScreenLink 0.1.$GITHUB_RUN_NUMBER" --notes "${NOTES:-Manual build}"
+          jq -n --argjson v "$GITHUB_RUN_NUMBER" --argjson s "$(stat -c %s ScreenLink.apk)" --arg h "$(sha256sum ScreenLink.apk | cut -d' ' -f1)" \
+            --arg n "${NOTES:-Manual build}" '{version: $v, size: $s, sha256: $h, notes: $n}' > version.json
+          gh release create "v$GITHUB_RUN_NUMBER" ScreenLink.apk version.json --target "$GITHUB_SHA" --latest --title "ScreenLink 0.1.$GITHUB_RUN_NUMBER" --notes "${NOTES:-Manual build}"
