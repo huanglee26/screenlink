@@ -1,0 +1,21 @@
+name: Test updating
+on:
+  workflow_dispatch:
+    inputs:
+      from: { description: "Older release tag to update from", required: true }
+permissions:
+  contents: read
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh release download "$FROM" -p ScreenLink.apk -O old.apk
+        env: { GH_TOKEN: "${{ github.token }}", FROM: "${{ inputs.from }}" }
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: ReactiveCircus/android-emulator-runner@v2
+        with: { api-level: 34, arch: x86_64, target: google_apis, disable-animations: true, script: ./.github/update-test.sh }

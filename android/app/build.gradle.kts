@@ -18,6 +18,15 @@ android {
         val server = (System.getenv("SERVER_URL") ?: "").filter { it.isLetterOrDigit() || it in ":/.-" }
         buildConfigField("String", "SERVER_URL", "\"$server\"")
     }
+    // On GitHub, one saved key signs every build so updates install over each other.
+    System.getenv("SIGNING_KEYSTORE")?.let { path ->
+        signingConfigs.getByName("debug") {
+            storeFile = file(path)
+            storePassword = "android"
+            keyAlias = "screenlink"
+            keyPassword = "android"
+        }
+    }
     buildFeatures { compose = true; buildConfig = true; aidl = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

@@ -12,4 +12,4 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/cache/restore@v4
-        with: { path: ~/.android/debug.keystore, key: debug-signing-v1, fail-on-cache-miss: true }
+        with: { path: signing/screenlink.keystore, key: signing-v2, fail-on-cache-miss: true }

@@ -17,11 +17,30 @@ jobs:
         with: { gradle-version: "8.11.1" }
       # Same test signature every time, so a new APK installs over the old one.
       - uses: actions/cache@v4
-        with: { path: ~/.android/debug.keystore, key: debug-signing-v1 }
+        with: { path: signing/screenlink.keystore, key: signing-v2 }
+      - name: Make the signing key, first time only
+        run: |
+          if [ ! -f signing/screenlink.keystore ]; then
+            if [ -f .github/signing-cert.txt ]; then
+              echo "::error::The saved signing key is gone. A new one would stop installed apps from updating."
+              exit 1
+            fi
+            mkdir -p signing
+            keytool -genkeypair -keystore signing/screenlink.keystore -storepass android -keypass android -alias screenlink \
+              -keyalg RSA -keysize 3072 -validity 20000 -dname "CN=ScreenLink"
+          fi
       - run: gradle testDebugUnitTest assembleDebug --stacktrace
         working-directory: android
         env:
           SERVER_URL: ${{ vars.SERVER_URL }}
+          SIGNING_KEYSTORE: ${{ github.workspace }}/signing/screenlink.keystore
+      - name: Check the signature
+        run: |
+          signer=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          "$signer" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk | grep -oE "SHA-256 digest: [0-9a-f]{64}" | head -1 | cut -d' ' -f3 > cert.txt
+          echo "Signed by $(cat cert.txt)"
+          test -s cert.txt
+          if [ -f .github/signing-cert.txt ]; then diff .github/signing-cert.txt cert.txt; fi
       - uses: actions/upload-artifact@v4
         with:
           name: ScreenLink-apk
