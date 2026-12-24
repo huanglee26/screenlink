@@ -40,10 +40,14 @@ object Updater {
         thread {
             val result = try {
                 val request = Request.Builder().url("$RELEASES/latest/download/version.json").build()
-                http.newCall(request).execute().use { r ->
-                    if (!r.isSuccessful) throw IOException("GitHub answered ${r.code}")
-                    parse(JSONObject(r.body!!.string()))
+                val ask = {
+                    http.newCall(request).execute().use { r ->
+                        if (!r.isSuccessful) throw IOException("GitHub answered ${r.code}")
+                        parse(JSONObject(r.body!!.string()))
+                    }
                 }
+                // The connection is often not ready yet in the first seconds after opening.
+                try { ask() } catch (e: IOException) { Thread.sleep(4000); ask() }
             } catch (e: Exception) {
                 android.util.Log.w("ScreenLink", "Update check failed", e)
                 checkedAt = 0

@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -90,6 +91,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        Updater.check(asked = false)
+    }
+
     override fun onDestroy() {
         Shizuku.removeRequestPermissionResultListener(shizukuAnswer)
         super.onDestroy()
@@ -111,7 +117,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         Shizuku.addRequestPermissionResultListener(shizukuAnswer)
-        Updater.check(asked = false)
         setContent {
             MaterialTheme(
                 darkColorScheme(
@@ -120,9 +125,13 @@ class MainActivity : ComponentActivity() {
                 ),
             ) {
                 val s by Share.state.collectAsState()
+                val scroll = rememberScrollState()
+                val update by Updater.state.collectAsState()
+                // The offer appears at the top, but "Check for updates" is at the bottom.
+                LaunchedEffect(update.found) { if (update.found != null) scroll.animateScrollTo(0) }
                 Scaffold { inner ->
                     Column(
-                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(inner).padding(20.dp),
+                        Modifier.fillMaxSize().verticalScroll(scroll).padding(inner).padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         Text("ScreenLink", style = MaterialTheme.typography.headlineMedium)
