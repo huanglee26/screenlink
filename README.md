@@ -21,7 +21,7 @@ Add these under **Settings > Secrets and variables > Actions > Secrets**:
 | `TURN_KEY_ID`, `TURN_KEY_API_TOKEN` | Used instead if you prefer Cloudflare's relay. From a Cloudflare Realtime TURN key. Optional, but some networks won't connect without it. |
 
 Then run **Actions > Deploy server**. The run's summary shows the server address to type into the app.
-The APK is attached to each **Build Android app** run.
+The APK is on the Releases page. After the first install, the app finds and installs new releases itself.
 
 ## Test the server
 

@@ -176,11 +176,13 @@ async function readStats() {
   const per = (a, b, n) => (n > 0 ? ((a - b) / n) * 1000 : 0);
   const rtt = (pair?.currentRoundTripTime || 0) * 1000;
   const buffer = per(now.wait, was.wait, now.out - was.out), decode = per(now.decode, was.decode, now.frames - was.frames);
-  const delay = rtt / 2 + buffer + decode;
+  const t = pad.timing(), phone = t?.phone || 0;
+  const delay = phone + rtt / 2 + buffer + decode;
   const secs = (now.at - was.at) / 1000;
   const relayed = [pair?.localCandidateId, pair?.remoteCandidateId].some((id) => all.get(id)?.candidateType === "relay");
   $("summary").textContent = [
     `Delay ~${Math.round(delay)} ms`,
+    t?.playing ? `Button to picture ~${Math.round(t.button + delay)} ms` : "",
     relayed ? "Relay" : "Direct",
     `${Math.round((now.frames - was.frames) / secs)} fps`,
     video.videoHeight ? `${video.videoWidth}×${video.videoHeight}` : "",
@@ -188,7 +190,7 @@ async function readStats() {
   ].filter(Boolean).join(" · ");
   const codec = all.get(v.codecId)?.mimeType?.split("/")[1];
   $("detail").textContent = [
-    `network ${Math.round(rtt / 2)}`, `buffer ${Math.round(buffer)}`, `decode ${Math.round(decode)} ms`,
+    t ? `phone ${phone}` : "", `network ${Math.round(rtt / 2)}`, `buffer ${Math.round(buffer)}`, `decode ${Math.round(decode)} ms`,
     `lost ${now.lost - was.lost}/s`, `longest gap ${Math.round(worstGap)} ms`, `freezes ${now.frozen - was.frozen}/s`, codec, v.decoderImplementation,
   ].filter(Boolean).join(" · ");
   worstGap = 0;

@@ -111,6 +111,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         Shizuku.addRequestPermissionResultListener(shizukuAnswer)
+        Updater.check(asked = false)
         setContent {
             MaterialTheme(
                 darkColorScheme(
@@ -125,13 +126,46 @@ class MainActivity : ComponentActivity() {
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         Text("ScreenLink", style = MaterialTheme.typography.headlineMedium)
+                        UpdateCard(s.running)
                         if (s.error.isNotEmpty()) Text(s.error, color = MaterialTheme.colorScheme.error)
                         if (s.running) Sharing(s) else Ready()
                         QualityPicker(s)
+                        Version()
                     }
                 }
             }
         }
+    }
+
+    private fun installUpdate() {
+        if (packageManager.canRequestPackageInstalls()) return Updater.install(this)
+        Updater.state.update { it.copy(message = "Allow ScreenLink to install apps, then come back and tap Update again.") }
+        startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+    }
+
+    @Composable
+    private fun UpdateCard(running: Boolean) {
+        val u by Updater.state.collectAsState()
+        val found = u.found ?: return
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Update available: 0.1.${found.version}", style = MaterialTheme.typography.titleMedium)
+                if (found.notes.isNotBlank()) Text(found.notes, style = MaterialTheme.typography.bodySmall)
+                if (u.message.isNotEmpty()) Text(u.message)
+                // Updating restarts the app, which would cut everyone off.
+                Button(::installUpdate, enabled = !u.busy && !running) { Text(if (running) "Stop sharing to update" else "Update") }
+            }
+        }
+    }
+
+    @Composable
+    private fun Version() {
+        val u by Updater.state.collectAsState()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Version ${BuildConfig.VERSION_NAME}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            TextButton({ Updater.check(asked = true) }, enabled = !u.busy) { Text("Check for updates") }
+        }
+        if (u.found == null && u.message.isNotEmpty()) Text(u.message, style = MaterialTheme.typography.bodySmall)
     }
 
     @Composable

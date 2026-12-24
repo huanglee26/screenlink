@@ -40,7 +40,7 @@ class Phone {
 
 try {
   await until("server start", () => fetch(BASE).then((r) => r.ok, () => false), 60000);
-  browser = await chromium.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", args: ["--no-sandbox", "--no-proxy-server", "--disable-features=WebRtcHideLocalIpsWithMdns", "--force-fieldtrials=WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:80/"] });
+  browser = await chromium.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", args: ["--no-sandbox", "--no-proxy-server", "--disable-features=WebRtcHideLocalIpsWithMdns", "--force-fieldtrials=WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:80/WebRTC-Video-Pacing/factor:2.5,max_delay:100ms/"] });
   const hostPage = await browser.newPage();
   await hostPage.goto(BASE + "/style.css");
   await hostPage.evaluate(() => {
@@ -57,7 +57,7 @@ try {
       const ctl = pc.createDataChannel("control");
       window.box = { id, padCh, ctl, words: [], packets: [] };
       const box = window.box;
-      padCh.onmessage = (e) => { const v = new DataView(e.data); box.packets.push({ size: e.data.byteLength, seq: v.getUint16(1, true), buttons: v.getUint32(3, true), axes: [7, 9, 11, 13].map((o) => v.getInt16(o, true)), lt: v.getUint8(15) }); };
+      padCh.onmessage = (e) => { if (e.data.byteLength === 9) { const r = new Uint8Array(11); r.set(new Uint8Array(e.data)); r[9] = 12; return padCh.send(r); } const v = new DataView(e.data); box.packets.push({ size: e.data.byteLength, seq: v.getUint16(1, true), buttons: v.getUint32(3, true), axes: [7, 9, 11, 13].map((o) => v.getInt16(o, true)), lt: v.getUint8(15) }); };
       ctl.onmessage = (e) => box.words.push(e.data);
       stream.getTracks().forEach((t) => pc.addTransceiver(t, { direction: "sendonly", streams: [new MediaStream([t])] }));
       const v = pc.getTransceivers().find((t) => t.sender.track.kind === "video");
@@ -132,6 +132,10 @@ try {
   await a.evaluate(() => { navigator.getGamepads = () => [window.fake]; dispatchEvent(new Event("gamepadconnected")); });
   assert.equal(await a.isVisible("#touch"), false); await sleep(200);
   assert.equal((await latest()).axes[0], 0); pass("small stick drift is ignored, touch buttons step aside");
+  const p0 = await hostPage.evaluate(() => window.box.packets.length); await hold(3, true); await sleep(60);
+  const copies = await hostPage.evaluate((n) => window.box.packets.slice(n).filter((p) => p.buttons === 8).length, p0);
+  assert.ok(copies >= 3, "copies " + copies); await hold(3, false); pass("a press is sent three times quickly, so a lost packet costs little");
+  await until("button timing", async () => /Button to picture ~\d+ ms/.test(await a.textContent("#summary"))); assert.match(await a.textContent("#detail"), /phone 12/); console.log("    " + (await a.innerText("#stats")).replace("\n", " | ")); pass("real button delay is shown");
   await hold(1, true); await hold(6, true); await a.evaluate(() => { window.fake.axes = [-1, 0.5, 0, 0]; });
   await until("pad packet", async () => { const p = await latest(); return p.size === 17 && p.buttons === (2 | 64) && p.lt === 255 && p.axes[0] < -29000 && p.axes[1] > 13000; }); pass("real controller reaches the phone");
   const speed = await a.evaluate(async () => { window.fake.buttons[0] = { pressed: true, value: 1 }; return performance.timeOrigin + performance.now(); });

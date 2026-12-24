@@ -60,7 +60,11 @@ class Streamer(
             PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
                 // Viewers may buffer just enough to hide Wi-Fi hiccups, but never more than this.
                 // Zero makes every hiccup a visible stutter.
-                .setFieldTrials("WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:80/")
+                .setFieldTrials(
+                    "WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:80/" +
+                        // By default each frame is trickled out over almost a whole frame's time. Send it promptly instead.
+                        "WebRTC-Video-Pacing/factor:2.5,max_delay:100ms/",
+                )
                 .createInitializationOptions(),
         )
         audioDevice = JavaAudioDeviceModule.builder(context.applicationContext)
@@ -137,11 +141,16 @@ class Streamer(
         private val control: DataChannel
         @Volatile private var player = 0
         private var lastSeq = -1
+        private val guard = RateGuard(quality.maxBitrate)
+        private var appliedCap = quality.maxBitrate
+        @Volatile private var phoneDelay = 0
 
         init {
             val config = PeerConnection.RTCConfiguration(iceServers).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                 bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+                // Lets Wi-Fi put the game ahead of other traffic.
+                enableDscp = true
                 // Encoding happens in hardware, so WebRTC's guess that the processor is busy only hurts the picture.
                 enableCpuOveruseDetection = false
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
@@ -160,6 +169,7 @@ class Streamer(
             pad = pc.createDataChannel("pad", DataChannel.Init().apply { ordered = false; maxRetransmits = 0 })
             pad.registerObserver(object : ChannelObserver() {
                 override fun onMessage(b: DataChannel.Buffer) {
+                    if (b.binary && b.data.remaining() == 9 && b.data.get(b.data.position()).toInt() == 2) return echo(b.data)
                     val n = player
                     val seq = PadReport.sequence(b.data)
                     if (n == 0 || !b.binary || seq == null || (lastSeq >= 0 && !PadReport.isNewer(seq, lastSeq))) return
@@ -190,10 +200,28 @@ class Streamer(
                 degradationPreference =
                     if (quality == Quality.SHARP) RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
                     else RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
-                encodings.forEach { it.maxBitrateBps = quality.maxBitrate; it.maxFramerate = quality.fps }
+                encodings.forEach {
+                    it.maxBitrateBps = quality.maxBitrate
+                    it.maxFramerate = quality.fps
+                    it.networkPriority = org.webrtc.Priority.HIGH
+                }
             }
+            guard.max = quality.maxBitrate
+            appliedCap = quality.maxBitrate
             // Start near the target instead of opening with a blurry picture.
             pc.setBitrate(150_000, quality.maxBitrate / 2, quality.maxBitrate + 200_000)
+        }
+
+        private fun applyCap(cap: Int) {
+            appliedCap = cap
+            video.sender.parameters = video.sender.parameters.apply { encodings.forEach { it.maxBitrateBps = cap } }
+        }
+
+        /** Sends a viewer's time stamp straight back with this phone's own delay, so they can see the real total. */
+        private fun echo(stamp: java.nio.ByteBuffer) {
+            val reply = java.nio.ByteBuffer.allocateDirect(11).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            reply.put(stamp.duplicate()).putShort(phoneDelay.toShort()).flip()
+            pad.send(DataChannel.Buffer(reply, true))
         }
 
         fun sendPlayer() {
@@ -242,36 +270,46 @@ class Streamer(
             else add(id, true)
         }
 
+        private var ticks = 0
         private var badTicks = 0
-        private var lastDelay = 0.0
-        private var lastPackets = 0.0
-        private var lastEncode = 0.0
-        private var lastFrames = 0.0
+        private var lastAt = 0L
+        private var last = emptyMap<String, Double>()
+
         private fun tick() {
             if (closed) return
-            main.postDelayed(::tick, 2000)
+            main.postDelayed(::tick, 500)
             if (pc.connectionState() == PeerConnection.PeerConnectionState.CONNECTED) {
                 badTicks = 0
-                pc.getStats { report -> describe(report).let { post { onStatus(id, it) } } }
-            } else if (++badTicks % 5 == 0) recover()
+                pc.getStats { report -> post { measure(report) } }
+            } else if (++badTicks % 20 == 0) recover()
         }
 
-        private fun describe(report: RTCStatsReport): String {
+        private fun measure(report: RTCStatsReport) {
             val all = report.statsMap
-            val pair = all.values.firstOrNull { it.type == "transport" }?.members?.get("selectedCandidatePairId")?.let { all[it] }
-            val rtt = ((pair?.members?.get("currentRoundTripTime") as? Number)?.toDouble() ?: 0.0) * 1000
-            val relayed = listOf("localCandidateId", "remoteCandidateId")
-                .any { all[pair?.members?.get(it)]?.members?.get("candidateType") == "relay" }
-            val out = all.values.firstOrNull { it.type == "outbound-rtp" && it.members["kind"] == "video" }?.members
-            fun num(key: String) = (out?.get(key) as? Number)?.toDouble() ?: 0.0
-            val delay = num("totalPacketSendDelay"); val packets = num("packetsSent")
-            val encode = num("totalEncodeTime"); val frames = num("framesEncoded")
-            val queued = if (packets > lastPackets) (delay - lastDelay) / (packets - lastPackets) * 1000 else 0.0
-            val encoding = if (frames > lastFrames) (encode - lastEncode) / (frames - lastFrames) * 1000 else 0.0
-            lastDelay = delay; lastPackets = packets; lastEncode = encode; lastFrames = frames
-            val limit = (out?.get("qualityLimitationReason") as? String)?.takeIf { it != "none" }
-            return "${if (relayed) "Relay" else "Direct"} · ping ${rtt.toInt()} ms · ${num("framesPerSecond").toInt()} fps\n" +
-                "screen ${screen.framesPerSecond()} fps · encode ${encoding.toInt()} ms · queue ${queued.toInt()} ms" + (limit?.let { " · limited by $it" } ?: "")
+            val pair = all.values.firstOrNull { it.type == "transport" }?.members?.get("selectedCandidatePairId")?.let { all[it] }?.members
+            val rtt = ((pair?.get("currentRoundTripTime") as? Number)?.toDouble() ?: 0.0) * 1000
+            val out = all.values.firstOrNull { it.type == "outbound-rtp" && it.members["kind"] == "video" }?.members ?: return
+            val keys = listOf("totalPacketSendDelay", "packetsSent", "totalEncodeTime", "framesEncoded", "bytesSent")
+            val now = keys.associateWith { (out[it] as? Number)?.toDouble() ?: 0.0 }
+            val was = last
+            val seconds = (System.nanoTime() - lastAt) / 1e9
+            last = now
+            lastAt = System.nanoTime()
+            if (was.isEmpty()) return
+            fun change(key: String) = now.getValue(key) - was.getValue(key)
+            fun perItem(total: String, count: String) = if (change(count) > 0) change(total) / change(count) * 1000 else 0.0
+            val queue = perItem("totalPacketSendDelay", "packetsSent")
+            val encode = perItem("totalEncodeTime", "framesEncoded")
+            phoneDelay = (encode + queue).toInt().coerceIn(0, 60_000)
+            val cap = guard.update(queue, rtt, change("bytesSent") * 8 / seconds)
+            if (kotlin.math.abs(cap - appliedCap) > appliedCap / 25 || (cap == guard.max && cap != appliedCap)) applyCap(cap)
+
+            if (ticks++ % 4 != 0) return
+            val relayed = listOf("localCandidateId", "remoteCandidateId").any { all[pair?.get(it)]?.members?.get("candidateType") == "relay" }
+            val fps = (out["framesPerSecond"] as? Number)?.toInt() ?: 0
+            val easing = if (appliedCap < guard.max) " · slow upload, eased to %.1f Mbps".format(appliedCap / 1e6) else ""
+            onStatus(id, "${if (relayed) "Relay" else "Direct"} · ping ${rtt.toInt()} ms · $fps fps\n" +
+                "screen ${screen.framesPerSecond()} fps · encode ${encode.toInt()} ms · queue ${queue.toInt()} ms$easing")
         }
 
         fun close() {

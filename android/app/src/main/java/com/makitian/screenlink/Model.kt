@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 enum class Quality(val label: String, val hint: String, val longEdge: Int, val fps: Int, val maxBitrate: Int) {
     SMOOTH("Smooth", "Best for games: 720p at up to 60 fps", 1280, 60, 5_000_000),
     SHARP("Sharp", "Best for reading: 1080p at up to 30 fps", 1920, 30, 6_000_000),
-    SAVER("Saver", "Mobile data: 540p at 30 fps, under 0.7 GB per hour per viewer", 960, 30, 1_400_000),
+    SAVER("Saver", "Mobile data: small picture at up to 60 fps, about 0.8 GB per hour per viewer", 848, 60, 1_600_000),
 }
 
 data class Viewer(val id: String, val name: String, val approved: Boolean, val status: String, val player: Int = 0, val asking: Boolean = false)

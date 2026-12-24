@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 
 const touch = { buttons: 0, axes: [0, 0, 0, 0] };
 const packet = new DataView(new ArrayBuffer(17));
-let channel = null, control = null, player = 0, asking = false, seq = 0, sentAt = 0, last = "", showTouch = null, tell = () => {};
+let channel = null, control = null, player = 0, asking = false, seq = 0, sentAt = 0, last = "", repeats = 0, showTouch = null, tell = () => {};
 
 function hardware() {
   const all = [...(navigator.getGamepads?.() || [])].filter((g) => g?.connected);
@@ -44,8 +44,12 @@ function tick() {
   if (testing) report(s);
   if (!player || channel?.readyState !== "open") return;
   const now = performance.now(), key = [s.buttons, ...s.axes, s.lt, s.rt].join();
-  // Changes go out at once. The repeat covers lost packets and shows the phone we're still here.
-  if ((key === last && now - sentAt < 100) || channel.bufferedAmount > 500) return;
+  // Changes go out at once, then twice more in case the first is lost on the way.
+  // After that a slow repeat shows the phone we're still here.
+  if (channel.bufferedAmount > 500) return;
+  if (key !== last) repeats = 2;
+  else if (repeats > 0 && now - sentAt >= 8) repeats--;
+  else if (now - sentAt < 100) return;
   last = key;
   sentAt = now;
   seq = (seq + 1) & 0xffff;
@@ -57,8 +61,27 @@ function tick() {
   packet.setUint8(16, Math.round(s.rt * 255));
   channel.send(packet.buffer);
 }
-setInterval(tick, 8);
+setInterval(tick, 4);
 document.addEventListener("visibilitychange", tick);
+
+// Bounces a time stamp off the phone, along the same path the buttons take.
+const ping = new DataView(new ArrayBuffer(9));
+let trip = null;
+setInterval(() => {
+  if (channel?.readyState !== "open" || document.hidden) return;
+  ping.setUint8(0, 2);
+  ping.setFloat64(1, performance.now(), true);
+  channel.send(ping.buffer);
+}, 500);
+function onEcho(e) {
+  if (e.data.byteLength !== 11) return;
+  const v = new DataView(e.data), ms = performance.now() - v.getFloat64(1, true);
+  // The middle of the last few, so one slow reply doesn't make the number jump.
+  const recent = [...(trip?.recent || []), ms].slice(-5);
+  trip = { recent, ms: [...recent].sort((a, b) => a - b)[recent.length >> 1], phone: v.getUint16(9, true) };
+}
+/** One-way time for a button press, and the phone's own delay. Null with an older app. */
+export const timing = () => trip && { button: trip.ms / 2, phone: trip.phone, playing: player > 0 };
 
 function report(s) {
   const g = hardware();
@@ -87,7 +110,11 @@ function draw() {
 }
 
 export function attach(ch) {
-  if (ch.label === "pad") channel = ch;
+  if (ch.label === "pad") {
+    channel = ch;
+    ch.binaryType = "arraybuffer";
+    ch.onmessage = onEcho;
+  }
   if (ch.label !== "control") return;
   control = ch;
   asking = false;
@@ -109,6 +136,7 @@ export function attach(ch) {
 
 export function reset() {
   channel = control = null;
+  trip = null;
   player = 0;
   asking = false;
   touch.buttons = 0;
@@ -149,7 +177,8 @@ export function setup(onTell) {
       el.setPointerCapture(e.pointerId);
       stick ? move(el, e) : press(el, true);
     });
-    if (stick) el.addEventListener("pointermove", (e) => { if (el.hasPointerCapture(e.pointerId)) move(el, e); });
+    // Raw updates skip the wait for the next screen refresh, where the browser has them.
+    if (stick) el.addEventListener("onpointerrawupdate" in window ? "pointerrawupdate" : "pointermove", (e) => { if (el.hasPointerCapture(e.pointerId)) move(el, e); });
     el.addEventListener("lostpointercapture", () => (stick ? move(el, null) : press(el, false)));
     el.addEventListener("contextmenu", (e) => e.preventDefault());
   }

@@ -45,3 +45,21 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: ./.github/pad-test.sh
+  # The app looks here for updates, so only builds that passed everything get this far.
+  release:
+    needs: gamepad
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      NOTES: ${{ github.event.head_commit.message }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: ScreenLink-apk, path: apk }
+      - run: |
+          mv apk/app-debug.apk ScreenLink.apk
+          gh release create "v$GITHUB_RUN_NUMBER" ScreenLink.apk --target "$GITHUB_SHA" --latest --title "ScreenLink 0.1.$GITHUB_RUN_NUMBER" --notes "${NOTES:-Manual build}"

@@ -1,0 +1,15 @@
+# GitHub deletes caches nobody has used for 7 days. Losing this one would change the app's
+# signature, and Android would then refuse to update the installed app.
+name: Keep signing key
+on:
+  schedule: [{ cron: "17 5 */3 * *" }]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  touch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/cache/restore@v4
+        with: { path: ~/.android/debug.keystore, key: debug-signing-v1, fail-on-cache-miss: true }
