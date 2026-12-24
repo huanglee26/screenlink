@@ -1,7 +1,7 @@
 name: Build Android app
 on:
   push:
-    paths: ["android/**", ".github/workflows/android.yml", ".github/pad-test.sh"]
+    paths: ["android/**", ".github/workflows/android.yml", ".github/pad-test.sh", ".github/signing-cert.txt"]
   workflow_dispatch:
 permissions:
   contents: read
